@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🏎️ running car · endless runner</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: linear-gradient(145deg, #1a2639 0%, #2c3e50 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', Roboto, system-ui, sans-serif;
+        }
+        .game-container {
+            background: #0f172a;
+            border-radius: 2rem;
+            padding: 1.5rem 1.5rem 1.2rem;
+            box-shadow: 0 30px 35px -10px rgba(0, 0, 0, 0.7), inset 0 2px 5px rgba(255, 255, 255, 0.05);
+        }
+        canvas {
+            display: block;
+            width: 800px;
+            height: 400px;
+            border-radius: 20px;
+            background: #1e2b3a;
+            box-shadow: inset 0 0 30px #00000055, 0 10px 20px #00000070;
+            cursor: pointer;
+        }
+        .panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 0.9rem;
+            padding: 0 0.5rem;
+            color: #bdd3e8;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+        }
+        .score-board {
+            background: #0b121e;
+            padding: 0.5rem 1.2rem;
+            border-radius: 40px;
+            box-shadow: inset 0 2px 6px black, 0 4px 6px #00000040;
+            font-size: 1.5rem;
+            color: #e0f2fe;
+            border: 1px solid #3e5a7a;
+        }
+        .restart-btn {
+            background: #1e3349;
+            border: none;
+            color: #d4e6ff;
+            font-size: 1.2rem;
+            font-weight: bold;
+            padding: 0.5rem 1.8rem;
+            border-radius: 40px;
+            cursor: pointer;
+            box-shadow: 0 6px 0 #0b121e, 0 8px 12px black;
+            transition: all 0.07s ease;
+            border: 1px solid #3f6280;
+            letter-spacing: 1px;
+        }
+        .restart-btn:active {
+            transform: translateY(5px);
+            box-shadow: 0 2px 0 #0b121e, 0 6px 12px black;
+        }
+        .hint {
+            font-size: 0.9rem;
+            opacity: 0.8;
+            font-weight: 400;
+            background: #0b121e70;
+            padding: 0.4rem 1rem;
+            border-radius: 30px;
+            backdrop-filter: blur(4px);
+            border: 1px solid #2f4b66;
+        }
+    </style>
+</head>
+<body>
+<div class="game-container">
+    <canvas id="gameCanvas" width="800" height="400"></canvas>
+    <div class="panel">
+        <div class="score-board">🏁 <span id="scoreDisplay">0</span></div>
+        <div class="hint">␣ / ⬆️ / click → jump</div>
+        <button class="restart-btn" id="restartButton">↻ restart</button>
+    </div>
+</div>
+
+<script>
+    (function() {
+        // ----- canvas & context -----
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreSpan = document.getElementById('scoreDisplay');
+
+        // ----- fixed dimensions -----
+        const W = 800, H = 400;
+        const GROUND_Y = 340;            // where the ground line sits
+
+        // ----- car & world parameters -----
+        const CAR_WIDTH = 72;
+        const CAR_HEIGHT = 44;
+        const CAR_X = 110;               // fixed horizontal position of the car (left side)
+        const BASE_SPEED = 6.0;          // starting scroll speed
+        const MAX_SPEED = 15.0;          // speed cap
+        const SPEED_ACCEL = 0.0025;      // speed increase per frame (slow)
+
+        // ----- obstacle settings -----
+        const MIN_OBS_WIDTH = 22;
+        const MAX_OBS_WIDTH = 38;
+        const MIN_OBS_HEIGHT = 24;
+        const MAX_OBS_HEIGHT = 40;
+        const MIN_OBS_GAP = 60;          // minimum distance between obstacles
+        const MAX_OBS_GAP = 150;
+        const OBS_BASE_SPEED = 1.0;      // multiplied by current speed
+
+        // ----- game state -----
+        let gameOver = false;
+        let score = 0;
+        let currentSpeed = BASE_SPEED;
+
+        // ----- car physics (jump) -----
+        let carY = GROUND_Y - CAR_HEIGHT;  // resting y (car sits on ground)
+        let carVy = 0;
+        const GRAVITY = 0.55;
+        const JUMP_FORCE = -9.0;
+
+        // ----- obstacles array -----
+        let obstacles = [];
+
+        // ----- ground scroll offset (just visual) -----
+        let groundOffset = 0;
+
+        // ----- frame control / timing (not critical, but helps smooth jump) -----
+        let lastTimestamp = 0;
+
+        // ----- helper: generate new obstacle (with random size & position) -----
+        function createObstacle() {
+            const width = Math.floor(Math.random() * (MAX_OBS_WIDTH - MIN_OBS_WIDTH + 1)) + MIN_OBS_WIDTH;
+            const height = Math.floor(Math.random() * (MAX_OBS_HEIGHT - MIN_OBS_HEIGHT + 1)) + MIN_OBS_HEIGHT;
+            // x position: spawn off-screen to the right
+            const x = W + 20;  // start outside canvas
+            // y position: bottom rests on ground (like a barrier)
+            const y = GROUND_Y - height;
+            return {
+                x, y,
+                width, height,
+                // we keep speed factor constant, actual movement uses currentSpeed
+            };
+        }
+
+        // ----- reset everything for a new game -----
+        function resetGame() {
+            gameOver = false;
+            score = 0;
+            currentSpeed = BASE_SPEED;
+            carY = GROUND_Y - CAR_HEIGHT;
+            carVy = 0;
+            obstacles = [];
+            // add two initial obstacles far away, so the player has some reaction time
+            obstacles.push(createObstacle());
+            // push second obstacle a bit further
+            if (obstacles.length === 1) {
+                let first = obstacles[0];
+                // shift first obstacle to x = W + 50, second to x = W + 50 + random gap + widths
+                // better: just generate two with manual spacing
+                obstacles = [];
+                let obs1 = createObstacle();
+                obs1.x = W + 40;
+                let obs2 = createObstacle();
+                // place second after first with some gap
+                obs2.x = obs1.x + obs1.width + MIN_OBS_GAP + Math.random() * 80;
+                obstacles.push(obs1, obs2);
+            }
+            // ensure score display updates
+            updateScoreDisplay();
+        }
+
+        // ----- update score UI -----
+        function updateScoreDisplay() {
+            scoreSpan.textContent = Math.floor(score);
+        }
+
+        // ----- collision detection (AABB) -----
+        function checkCollision(carRect, obs) {
+            // carRect: {x, y, w, h} ; obs: {x, y, width, height}
+            return (carRect.x < obs.x + obs.width &&
+                    carRect.x + carRect.w > obs.x &&
+                    carRect.y < obs.y + obs.height &&
+                    carRect.y + carRect.h > obs.y);
+        }
+
+        // ----- jump action (triggered by space / up / click) -----
+        function jump() {
+            if (gameOver) return;               // no jumping when dead
+            // can only jump if car is on ground (or almost on ground) — avoid double jump
+            const epsilon = 2.0;
+            if (carY >= GROUND_Y - CAR_HEIGHT - epsilon && carVy >= -0.5) {
+                carVy = JUMP_FORCE;
+            }
+        }
+
+        // ----- update game state (called each frame) -----
+        function updateGame(deltaFactor = 1.0) {
+            if (gameOver) return;
+
+            // 1. increase speed gradually (but cap)
+            if (currentSpeed < MAX_SPEED) {
+                currentSpeed = Math.min(currentSpeed + SPEED_ACCEL * deltaFactor, MAX_SPEED);
+            }
+
+            // 2. jump physics (vertical motion)
+            carVy += GRAVITY * deltaFactor;
+            carY += carVy * deltaFactor;
+
+            // ground collision / clamp
+            const groundRestY = GROUND_Y - CAR_HEIGHT;
+            if (carY > groundRestY) {
+                carY = groundRestY;
+                carVy = 0;          // stop falling
+            }
+
+            // 3. move obstacles to the left (based on current speed)
+            for (let obs of obstacles) {
+                obs.x -= currentSpeed * deltaFactor;
+            }
+
+            // 4. remove off-screen obstacles (left side) & increase score
+            //    we use a filter but also count passed obstacles for score
+            const beforeCount = obstacles.length;
+            obstacles = obstacles.filter(obs => {
+                if (obs.x + obs.width < 0) {
+                    // obstacle passed the car → increase score
+                    score += 10;
+                    updateScoreDisplay();
+                    return false; // remove
+                }
+                return true;
+            });
+
+            // 5. spawn new obstacles if needed (keep density)
+            if (obstacles.length === 0) {
+                obstacles.push(createObstacle());
+            } else {
+                // check last obstacle's right edge
+                const lastObs = obstacles[obstacles.length - 1];
+                const lastRight = lastObs.x + lastObs.width;
+                // if the last obstacle is far enough left, we can spawn a new one
+                if (lastRight < W - 50) {
+                    // random gap between obstacles
+                    const gap = MIN_OBS_GAP + Math.random() * (MAX_OBS_GAP - MIN_OBS_GAP);
+                    const newObs = createObstacle();
+                    // place it after the last obstacle with some gap
+                    newObs.x = lastRight + gap;
+                    obstacles.push(newObs);
+                }
+            }
+
+            // 6. collision detection (car vs obstacles)
+            const carRect = {
+                x: CAR_X,
+                y: carY,
+                w: CAR_WIDTH,
+                h: CAR_HEIGHT
+            };
+
+            for (let obs of obstacles) {
+                // only check obstacles near the car's x (optimization)
+                if (obs.x + obs.width < CAR_X - 50 || obs.x > CAR_X + CAR_WIDTH + 50) continue;
+                if (checkCollision(carRect, obs)) {
+                    gameOver = true;
+                    break;
+                }
+            }
+
+            // 7. ground scroll effect (visual only)
+            groundOffset = (groundOffset + currentSpeed * 0.6) % 40;
+        }
+
+        // ----- drawing routines -----
+        function drawGround() {
+            // base ground line
+            ctx.beginPath();
+            ctx.strokeStyle = '#6f8faa';
+            ctx.lineWidth = 3;
+            ctx.setLineDash([12, 20]);
+            ctx.beginPath();
+            ctx.moveTo(0, GROUND_Y);
+            ctx.lineTo(W, GROUND_Y);
+            ctx.stroke();
+            ctx.setLineDash([]); // reset
+
+            // dirt / texture under ground
+            ctx.fillStyle = '#2e3f4e';
+            ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y + 5);
+
+            // moving dashes (road marks) to show speed
+            ctx.fillStyle = '#b0c7db';
+            for (let i = -40; i < W + 40; i += 40) {
+                let xPos = (i + groundOffset) % (W + 40) - 20;
+                ctx.fillRect(xPos, GROUND_Y + 6, 18, 4);
+            }
+
+            // small pebbles / lines
+            ctx.fillStyle = '#4d6479';
+            for (let i = 0; i < 15; i++) {
+                let x = (i * 67 + groundOffset * 0.8) % W;
+                ctx.beginPath();
+                ctx.arc(x, GROUND_Y + 14, 2 + (i % 3), 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        function drawCar() {
+            const x = CAR_X;
+            const y = carY;
+            const w = CAR_WIDTH;
+            const h = CAR_HEIGHT;
+
+            // car body (main)
+            ctx.shadowColor = '#00000080';
+            ctx.shadowBlur = 14;
+            ctx.shadowOffsetY = 4;
+
+            // body gradient
+            const bodyGrad = ctx.createLinearGradient(x, y, x + w, y + h);
+            bodyGrad.addColorStop(0, '#e63946');
+            bodyGrad.addColorStop(0.6, '#c1121f');
+            ctx.fillStyle = bodyGrad;
+            ctx.beginPath();
+            ctx.roundRect(x, y, w, h, 10);
+            ctx.fill();
+
+            // roof / cabin
+            ctx.fillStyle = '#2b2d42';
+            ctx.beginPath();
+            ctx.roundRect(x + 14, y - 12, 28, 18, 8);
+            ctx.fill();
+
+            // windows
+            ctx.fillStyle = '#a8dadc';
+            ctx.beginPath();
+            ctx.roundRect(x + 16, y - 9, 10, 12, 3);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.roundRect(x + 30, y - 9, 10, 12, 3);
+            ctx.fill();
+
+            // wheels
+            ctx.shadowBlur = 12;
+            ctx.fillStyle = '#111';
+            ctx.beginPath();
+            ctx.ellipse(x + 14, y + h - 4, 12, 8, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(x + w - 14, y + h - 4, 12, 8, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // wheel highlights
+            ctx.fillStyle = '#4a4e69';
+            ctx.beginPath();
+            ctx.ellipse(x + 14, y + h - 6, 6, 4, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(x + w - 14, y + h - 6, 6, 4, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // headlight
+            ctx.fillStyle = '#f9c74f';
+            ctx.beginPath();
+            ctx.arc(x + w - 6, y + h / 2, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#f8f9fa';
+            ctx.beginPath();
+            ctx.arc(x + w - 8, y + h / 2 - 2, 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            // reset shadow
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+        }
+
+        function drawObstacles() {
+            for (let obs of obstacles) {
+                // draw as a cone / barrier but with a bit of style
+                ctx.shadowColor = '#00000070';
+                ctx.shadowBlur = 12;
+                ctx.shadowOffsetY = 3;
+
+                // main barrier body
+                const grad = ctx.createLinearGradient(obs.x, obs.y, obs.x + obs.width, obs.y + obs.height);
+                grad.addColorStop(0, '#f4a261');
+                grad.addColorStop(0.8, '#e76f51');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.roundRect(obs.x, obs.y, obs.width, obs.height, 6);
+                ctx.fill();
+
+                // reflective stripes
+                ctx.fillStyle = '#f8f9fa';
+                ctx.shadowBlur = 4;
+                for (let i = 0; i < 2; i++) {
+                    let stripeY = obs.y + 6 + i * 12;
+                    if (stripeY + 6 < obs.y + obs.height) {
+                        ctx.fillRect(obs.x + 4, stripeY, obs.width - 8, 5);
+                    }
+                }
+
+                // top warning light
+                ctx.fillStyle = '#e63946';
+                ctx.shadowBlur = 16;
+                ctx.beginPath();
+                ctx.arc(obs.x + obs.width / 2, obs.y - 3, 7, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#ffb703';
+                ctx.beginPath();
+                ctx.arc(obs.x + obs.width / 2, obs.y - 3, 4, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            // reset shadow
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+        }
+
+        // ----- utility: canvas roundRect (support) -----
+        CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+            if (w < 2 * r) r = w / 2;
+            if (h < 2 * r) r = h / 2;
+            this.moveTo(x + r, y);
+            this.lineTo(x + w - r, y);
+            this.quadraticCurveTo(x + w, y, x + w, y + r);
+            this.lineTo(x + w, y + h - r);
+            this.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+            this.lineTo(x + r, y + h);
+            this.quadraticCurveTo(x, y + h, x, y + h - r);
+            this.lineTo(x, y + r);
+            this.quadraticCurveTo(x, y, x + r, y);
+            this.closePath();
+            return this;
+        };
+
+        // ----- draw whole scene -----
+        function drawScene() {
+            ctx.clearRect(0, 0, W, H);
+
+            // sky gradient
+            const sky = ctx.createLinearGradient(0, 0, 0, H * 0.7);
+            sky.addColorStop(0, '#0b1a2b');
+            sky.addColorStop(0.8, '#1e3a5f');
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, W, H);
+
+            // far mountains (parallax)
+            ctx.fillStyle = '#1e2f3f';
+            ctx.beginPath();
+            ctx.moveTo(0, 260);
+            ctx.lineTo(140, 190);
+            ctx.lineTo(280, 240);
+            ctx.lineTo(420, 160);
+            ctx.lineTo(580, 220);
+            ctx.lineTo(720, 170);
+            ctx.lineTo(800, 200);
+            ctx.lineTo(800, 300);
+            ctx.lineTo(0, 300);
+            ctx.fill();
+
+            // stars (static)
+            ctx.fillStyle = '#ffffffb0';
+            for (let i = 0; i < 50; i++) {
+                let sx = (i * 131) % W, sy = (i * 73) % 160;
+                ctx.beginPath();
+                ctx.arc(sx, sy, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // ground & moving texture
+            drawGround();
+
+            // obstacles
+            drawObstacles();
+
+            // car
+            drawCar();
+
+            // game over overlay
+            if (gameOver) {
+                ctx.fillStyle = '#000000a0';
+                ctx.fillRect(0, 0, W, H);
+                ctx.font = 'bold 52px "Segoe UI", Roboto, sans-serif';
+                ctx.fillStyle = '#f1c40f';
+                ctx.shadowColor = '#000000';
+                ctx.shadowBlur = 20;
+                ctx.textAlign = 'center';
+                ctx.fillText('💥 GAME OVER', W / 2, 170);
+                ctx.font = 'bold 28px sans-serif';
+                ctx.fillStyle = '#ecf0f1';
+                ctx.fillText('press RESTART', W / 2, 270);
+                ctx.shadowBlur = 0;
+                ctx.textAlign = 'left';
+            }
+
+            // score in corner (redundant, but nice)
+            ctx.font = 'bold 24px monospace';
+            ctx.fillStyle = '#e0f2fe';
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = '#000000';
+            ctx.fillText('⚡' + Math.floor(score), 650, 60);
+            ctx.shadowBlur = 0;
+        }
+
+        // ----- main game loop (requestAnimationFrame) -----
+        function gameLoop(now) {
+            // delta time factor (capped for stability)
+            let deltaFactor = 1.0;
+            if (lastTimestamp) {
+                const elapsed = now - lastTimestamp;
+                // cap to 2x normal frame time to avoid huge jumps
+                deltaFactor = Math.min(elapsed / 16.67, 2.0);
+            }
+            lastTimestamp = now;
+
+            if (!gameOver) {
+                updateGame(deltaFactor);
+            }
+            drawScene();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // ----- event listeners -----
+        function handleJump(e) {
+            // prevent space from scrolling page
+            if (e.type === 'keydown') {
+                if (e.key === ' ' || e.key === 'Space' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    jump();
+                }
+            } else {
+                // click/tap
+                jump();
+            }
+        }
+
+        // keyboard jump
+        window.addEventListener('keydown', (e) => {
+            if (e.key === ' ' || e.key === 'Space' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                jump();
+            }
+        });
+
+        // click on canvas to jump
+        canvas.addEventListener('click', (e) => {
+            e.preventDefault();
+            jump();
+        });
+
+        // restart button
+        document.getElementById('restartButton').addEventListener('click', () => {
+            resetGame();
+        });
+
+        // prevent context menu on canvas (extra)
+        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        // initial reset & start the loop
+        resetGame();
+        requestAnimationFrame((timestamp) => {
+            lastTimestamp = timestamp;
+            gameLoop(timestamp);
+        });
+
+        // also update on window resize? not needed, canvas fixed size.
+
+        // small extra: if car is on ground, allow jump even if space pressed while gameOver? no.
+        // but handle the case when gameOver and user clicks restart -> fine.
+        // and after game over, jump does nothing.
+
+        // double-check: when gameOver, obstacles freeze, but we still draw.
+        // reset clears everything.
+        // ensure car not stuck in air after reset: reset sets carY = ground.
+        // all good.
+    })();
+</script>
+</body>
+</html>
